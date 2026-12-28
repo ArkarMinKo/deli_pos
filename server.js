@@ -148,7 +148,7 @@ const server = http.createServer(async (req, res) => {
 
     else if (pathName.startsWith("/users/") && method === "DELETE") {
         const id = pathName.split("/")[2];
-        if (!(await auth.authUserId(req, res, id, true))) return;
+        if (!(await auth.auth(req, res))) return;
         users.deleteUser(req, res, id);
         return;
     }
@@ -350,7 +350,7 @@ const server = http.createServer(async (req, res) => {
 
     else if (pathName.startsWith("/shops/") && method === "DELETE") {
         const id = pathName.split("/")[2];
-        if (!(await auth.authShopId(req, res, id))) return; 
+        if (!(await auth.auth(req, res))) return; 
         shops.deleteShop(req, res, id);
         return;
     }
