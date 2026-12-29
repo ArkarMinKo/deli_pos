@@ -1679,7 +1679,6 @@ function popularMenu(req, res) {
   })
 }
 
-
 async function create_Main_Menu(req, res) {
     let connection;
     let lockAcquired = false;

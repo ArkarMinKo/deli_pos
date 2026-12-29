@@ -1088,19 +1088,28 @@ function getAllSpecialOrders(req, res) {
 }
 
 function getAllOrders(req, res, id) {
-
   const deliverySql = `SELECT work_type FROM deliverymen WHERE id = ?`;
 
   db.query(deliverySql, [id], (err, deliveryResults) => {
-
     if (err) {
       res.writeHead(500, { "Content-Type": "application/json" });
-      return res.end(JSON.stringify({ success: false, message: "Database error", error: err.message }));
+      return res.end(
+        JSON.stringify({
+          success: false,
+          message: "Database error",
+          error: err.message,
+        }),
+      );
     }
 
     if (deliveryResults.length === 0) {
       res.writeHead(404, { "Content-Type": "application/json" });
-      return res.end(JSON.stringify({ success: false, message: "Deliveryman not found" }));
+      return res.end(
+        JSON.stringify({
+          success: false,
+          message: "Deliveryman not found",
+        }),
+      );
     }
 
     const workType = deliveryResults[0].work_type;
@@ -1109,16 +1118,17 @@ function getAllOrders(req, res, id) {
 
     if (!workType) {
       extraCondition = `AND s.open_shop_deli = 0`;
-    }
-    else {
+    } else {
       extraCondition = `AND jt.shop_id = ? AND s.open_shop_deli = 1`;
     }
 
     const query = `
       SELECT 
-        o.*
+        o.*,
+        MAX(s.location) AS shopLocation
       FROM orders o
-      JOIN users u ON o.userId = u.id
+      JOIN users u 
+        ON o.userId = u.id
       JOIN JSON_TABLE(
         o.orders,
         '$[*]' COLUMNS (
@@ -1134,32 +1144,35 @@ function getAllOrders(req, res, id) {
         AND u.special = 0
         ${extraCondition}
       GROUP BY o.id
-      HAVING COUNT(*) = SUM(CASE WHEN jt.status = 1 THEN 1 ELSE 0 END)
+      HAVING COUNT(*) = SUM(
+        CASE WHEN jt.status = 1 THEN 1 ELSE 0 END
+      )
       ORDER BY o.id DESC
     `;
 
     const params = workType ? [workType] : [];
 
     db.query(query, params, (err, results) => {
-
       if (err) {
         res.writeHead(500, { "Content-Type": "application/json" });
-        return res.end(JSON.stringify({
-          success: false,
-          message: "Database error",
-          error: err.message
-        }));
+        return res.end(
+          JSON.stringify({
+            success: false,
+            message: "Database error",
+            error: err.message,
+          }),
+        );
       }
 
       res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({
-        success: true,
-        count: results.length,
-        data: results
-      }));
-
+      res.end(
+        JSON.stringify({
+          success: true,
+          count: results.length,
+          data: results,
+        }),
+      );
     });
-
   });
 }
 
