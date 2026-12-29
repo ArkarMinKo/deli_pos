@@ -1679,20 +1679,32 @@ function popularMenu(req, res) {
   })
 }
 
+
 async function create_Main_Menu(req, res) {
     let connection;
     let lockAcquired = false;
 
+    const sendResponse = (statusCode, data) => {
+        res.writeHead(statusCode, {
+            'Content-Type': 'application/json; charset=utf-8'
+        });
+        return res.end(JSON.stringify(data));
+    };
+
     try {
-        let body = '';
+        // Read request body (Pure Node.js)
+        let body = {};
+
         if (req.body && typeof req.body === 'object') {
             body = req.body;
         } else {
             body = await new Promise((resolve, reject) => {
                 let rawData = '';
+
                 req.on('data', chunk => {
                     rawData += chunk.toString();
                 });
+
                 req.on('end', () => {
                     try {
                         resolve(rawData ? JSON.parse(rawData) : {});
@@ -1700,33 +1712,34 @@ async function create_Main_Menu(req, res) {
                         reject(new Error('Invalid JSON body'));
                     }
                 });
+
                 req.on('error', reject);
             });
         }
 
         const { menu_id, main_menu } = body;
 
+        // Validate menu_id
         if (
             typeof menu_id !== 'string' ||
             !menu_id.trim()
         ) {
-            res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
-            return res.end(JSON.stringify({
+            return sendResponse(400, {
                 success: false,
                 message: 'menu_id is required'
-            }));
+            });
         }
 
+        // Validate main_menu (1 - 20)
         if (
             !Number.isInteger(main_menu) ||
             main_menu < 1 ||
-            main_menu > 10
+            main_menu > 20
         ) {
-            res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
-            return res.end(JSON.stringify({
+            return sendResponse(400, {
                 success: false,
-                message: 'main_menu must be an integer from 1 to 10'
-            }));
+                message: 'main_menu must be an integer from 1 to 20'
+            });
         }
 
         connection = await new Promise((resolve, reject) => {
@@ -1736,23 +1749,28 @@ async function create_Main_Menu(req, res) {
             });
         });
 
+        // Global lock
         const lockResult = await new Promise((resolve, reject) => {
-            connection.query('SELECT GET_LOCK(?, 5) AS lock_status', ['global_main_menu_assignment'], (err, results) => {
-                if (err) return reject(err);
-                resolve(results);
-            });
+            connection.query(
+                'SELECT GET_LOCK(?, 5) AS lock_status',
+                ['global_main_menu_assignment'],
+                (err, results) => {
+                    if (err) return reject(err);
+                    resolve(results);
+                }
+            );
         });
 
         if (lockResult[0].lock_status !== 1) {
-            res.writeHead(503, { 'Content-Type': 'application/json; charset=utf-8' });
-            return res.end(JSON.stringify({
+            return sendResponse(503, {
                 success: false,
                 message: 'Main Menu is busy. Please try again.'
-            }));
+            });
         }
 
         lockAcquired = true;
 
+        // Check existing menu
         const menus = await new Promise((resolve, reject) => {
             connection.query(
                 `SELECT id, main_menu
@@ -1768,15 +1786,15 @@ async function create_Main_Menu(req, res) {
         });
 
         if (menus.length === 0) {
-            res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' });
-            return res.end(JSON.stringify({
+            return sendResponse(404, {
                 success: false,
                 message: 'Menu not found'
-            }));
+            });
         }
 
         const currentMenu = menus[0];
 
+        // Check whether another menu already uses this number
         const occupied = await new Promise((resolve, reject) => {
             connection.query(
                 `SELECT id
@@ -1793,13 +1811,13 @@ async function create_Main_Menu(req, res) {
         });
 
         if (occupied.length > 0) {
-            res.writeHead(409, { 'Content-Type': 'application/json; charset=utf-8' });
-            return res.end(JSON.stringify({
+            return sendResponse(409, {
                 success: false,
                 message: `Main Menu ${main_menu} is already assigned`
-            }));
+            });
         }
 
+        // Create / Update assignment
         await new Promise((resolve, reject) => {
             connection.query(
                 `UPDATE menu
@@ -1813,8 +1831,7 @@ async function create_Main_Menu(req, res) {
             );
         });
 
-        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-        return res.end(JSON.stringify({
+        return sendResponse(200, {
             success: true,
             message: 'Main Menu assigned successfully',
             data: {
@@ -1822,36 +1839,43 @@ async function create_Main_Menu(req, res) {
                 previous_main_menu: currentMenu.main_menu,
                 main_menu: main_menu
             }
-        }));
+        });
 
     } catch (error) {
         console.error('create_Main_Menu error:', error);
 
-        res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
-        return res.end(JSON.stringify({
+        return sendResponse(500, {
             success: false,
             message: 'Failed to assign Main Menu'
-        }));
+        });
 
     } finally {
         if (connection) {
             try {
                 if (lockAcquired) {
                     await new Promise((resolve, reject) => {
-                        connection.query('SELECT RELEASE_LOCK(?)', ['global_main_menu_assignment'], (err, results) => {
-                            if (err) return reject(err);
-                            resolve(results);
-                        });
+                        connection.query(
+                            'SELECT RELEASE_LOCK(?)',
+                            ['global_main_menu_assignment'],
+                            (err, results) => {
+                                if (err) return reject(err);
+                                resolve(results);
+                            }
+                        );
                     });
                 }
             } catch (error) {
-                console.error('Failed to release Main Menu lock:', error);
+                console.error(
+                    'Failed to release Main Menu lock:',
+                    error
+                );
             } finally {
                 connection.release();
             }
         }
     }
 }
+
 
 function get10MainMenu(req, res) {
 
