@@ -173,45 +173,86 @@ function getOrderDetailById(id) {
   });
 }
 
-async function getNotiUser(req, res, userId) {
+function getUserLocationNames(location) {
+  if (!location) return [];
 
+  try {
+    const parsed =
+      typeof location === "string" ? JSON.parse(location) : location;
+
+    if (!Array.isArray(parsed)) return [];
+
+    return parsed
+      .filter(
+        (item) =>
+          item && typeof item.name === "string" && item.name.trim() !== "",
+      )
+      .map((item) => item.name.trim());
+  } catch (error) {
+    return [];
+  }
+}
+
+async function getNotiUser(req, res, userId) {
   if (!userId) {
     res.writeHead(400, { "Content-Type": "application/json" });
-    return res.end(JSON.stringify({
-      success: false,
-      message: "userId is required"
-    }));
+    return res.end(
+      JSON.stringify({
+        success: false,
+        message: "userId is required",
+      }),
+    );
   }
 
   const query = `
-    SELECT id, connected_deliveryman, connected_deliveryman_seen,
-           orders_pickup, orders_pickup_seen,
-           orders_done, orders_done_seen, created_at
-    FROM orders
-    WHERE userId = ?
-    ORDER BY created_at DESC
+    SELECT 
+      o.id,
+      o.connected_deliveryman,
+      o.connected_deliveryman_seen,
+      o.orders_pickup,
+      o.orders_pickup_seen,
+      o.orders_done,
+      o.orders_done_seen,
+      o.created_at,
+      u.location AS user_location
+    FROM orders o
+    LEFT JOIN users u ON u.id = o.userId
+    WHERE o.userId = ?
+    ORDER BY o.created_at DESC
   `;
 
   db.query(query, [userId], async (err, results) => {
-
     if (err) {
       res.writeHead(500, { "Content-Type": "application/json" });
-      return res.end(JSON.stringify({ success: false, message: err.message }));
+      return res.end(
+        JSON.stringify({
+          success: false,
+          message: err.message,
+        }),
+      );
     }
+
+    // 1. Get user's location names
+    const locationNames = getUserLocationNames(results[0]?.user_location);
 
     let data = [];
     let unseenCount = 0;
     let notiId = 1;
 
     for (const order of results) {
-
       let fullOrder = null;
 
       try {
-        fullOrder = await getOrderDetailById(order.id); // 🔥 reuse here
+        fullOrder = await getOrderDetailById(order.id);
       } catch (e) {
         fullOrder = null;
       }
+
+      // Common location data
+      const locationData = {
+        location_name: locationNames[0] || null,
+        location_names: locationNames,
+      };
 
       if (order.orders_done == 1) {
         if (order.orders_done_seen == 0) unseenCount++;
@@ -222,9 +263,12 @@ async function getNotiUser(req, res, userId) {
           title: "Order Done",
           Des: `သင့်အော်ဒါ #${order.id} ကို အောင်မြင်စွာ ပို့ဆောင်ပြီးပါပြီ။`,
           seen: order.orders_done_seen,
-          seen_type: 'orders_done_seen',
+          seen_type: "orders_done_seen",
           date: formatDateLabel(order.created_at),
-          data: fullOrder
+
+          ...locationData,
+
+          data: fullOrder,
         });
       }
 
@@ -237,9 +281,12 @@ async function getNotiUser(req, res, userId) {
           title: "Order pickup",
           Des: `သင့်အော်ဒါ #${order.id} ကို Delivery သမားက ဆိုင်မှ ယူဆောင်သွားပါပြီ။`,
           seen: order.orders_pickup_seen,
-          seen_type: 'orders_pickup_seen',
+          seen_type: "orders_pickup_seen",
           date: formatDateLabel(order.created_at),
-          data: fullOrder
+
+          ...locationData,
+
+          data: fullOrder,
         });
       }
 
@@ -252,22 +299,28 @@ async function getNotiUser(req, res, userId) {
           title: "Delivery Confirmed",
           Des: `သင့်အော်ဒါ #${order.id} ကို ဆိုင်မှ လက်ခံလိုက်ပါပြီ။`,
           seen: order.connected_deliveryman_seen,
-          seen_type: 'connected_deliveryman_seen',
+          seen_type: "connected_deliveryman_seen",
           date: formatDateLabel(order.created_at),
-          data: fullOrder // ✅ injected
+
+          ...locationData,
+
+          data: fullOrder,
         });
       }
     }
 
     res.writeHead(200, { "Content-Type": "application/json" });
-    res.end(JSON.stringify({
-      success: true,
-      unseenNofi: unseenCount.toString(),
-      data: {
-        orders: data,
-        system: []
-      }
-    }));
+
+    res.end(
+      JSON.stringify({
+        success: true,
+        unseenNofi: unseenCount.toString(),
+        data: {
+          orders: data,
+          system: [],
+        },
+      }),
+    );
   });
 }
 

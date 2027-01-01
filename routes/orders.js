@@ -415,46 +415,87 @@ function getOrdersByShopIdForNoti(req, res, shopId) {
 
 }
 
-function getOrdersByUserId(req, res, userId) {
+function getUserLocationNames(location) {
+  if (!location) return [];
 
+  try {
+    const parsed =
+      typeof location === "string" ? JSON.parse(location) : location;
+
+    if (!Array.isArray(parsed)) return [];
+
+    return parsed
+      .filter(
+        (item) =>
+          item && typeof item.name === "string" && item.name.trim() !== "",
+      )
+      .map((item) => item.name.trim());
+  } catch (error) {
+    return [];
+  }
+}
+
+function getOrdersByUserId(req, res, userId) {
   if (!userId) {
     res.writeHead(400, { "Content-Type": "application/json" });
-    return res.end(JSON.stringify({
-      success: false,
-      message: "userId is required"
-    }));
+    return res.end(
+      JSON.stringify({
+        success: false,
+        message: "userId is required",
+      }),
+    );
   }
 
   const query = `
-    SELECT * FROM orders WHERE userId = ? ORDER BY id DESC
+    SELECT 
+      o.*,
+      u.location AS user_location
+    FROM orders o
+    LEFT JOIN users u ON u.id = o.userId
+    WHERE o.userId = ?
+    ORDER BY o.id DESC
   `;
 
   db.query(query, [userId], (err, results) => {
-
     if (err) {
       res.writeHead(500, { "Content-Type": "application/json" });
-      return res.end(JSON.stringify({
-        success: false,
-        message: err.sqlMessage || "Database error"
-      }));
+      return res.end(
+        JSON.stringify({
+          success: false,
+          message: err.sqlMessage || "Database error",
+        }),
+      );
     }
 
     if (results.length === 0) {
       res.writeHead(404, { "Content-Type": "application/json" });
-      return res.end(JSON.stringify({
-        success: false,
-        message: "Orders များ မရှိသေးပါ"
-      }));
+      return res.end(
+        JSON.stringify({
+          success: false,
+          message: "Orders များ မရှိသေးပါ",
+        }),
+      );
     }
 
     try {
+      // 1. Get user's location names
+      const locationNames = getUserLocationNames(results[0]?.user_location);
 
-      // 1. collect shop_ids
+      // 2. Inject location names into orders
+      results.forEach((order) => {
+        order.location_name = locationNames[0] || null;
+        order.location_names = locationNames;
+
+        // Remove original JSON location
+        delete order.user_location;
+      });
+
+      // 3. Collect shop_ids
       let shopIds = new Set();
 
-      results.forEach(order => {
+      results.forEach((order) => {
         if (order.orders) {
-          order.orders.forEach(item => {
+          order.orders.forEach((item) => {
             shopIds.add(item.shop_id);
           });
         }
@@ -462,7 +503,7 @@ function getOrdersByUserId(req, res, userId) {
 
       shopIds = Array.from(shopIds);
 
-      // 2. get shops
+      // 4. Get shops
       const shopQuery = `
         SELECT id, shop_name, phone, location, address 
         FROM shops 
@@ -470,47 +511,44 @@ function getOrdersByUserId(req, res, userId) {
       `;
 
       db.query(shopQuery, [shopIds], (err2, shops) => {
-
         if (err2) {
           res.writeHead(500, { "Content-Type": "application/json" });
-          return res.end(JSON.stringify({
-            success: false,
-            message: err2.sqlMessage || "Shop query error"
-          }));
+          return res.end(
+            JSON.stringify({
+              success: false,
+              message: err2.sqlMessage || "Shop query error",
+            }),
+          );
         }
 
-        // 3. shop map
+        // 5. Shop map
         const shopMap = {};
 
-        shops.forEach(shop => {
+        shops.forEach((shop) => {
           shopMap[shop.id] = {
             shop_name: shop.shop_name,
             phone: shop.phone,
             location: shop.location,
-            address: shop.address
+            address: shop.address,
           };
         });
 
-        // 4. inject shop data
-        results.forEach(order => {
-
+        // 6. Inject shop data
+        results.forEach((order) => {
           if (order.orders) {
-
-            order.orders.forEach(item => {
+            order.orders.forEach((item) => {
               item.shop_name = shopMap[item.shop_id]?.shop_name || null;
               item.shop_phone = shopMap[item.shop_id]?.phone || null;
               item.shop_location = shopMap[item.shop_id]?.location || null;
               item.shop_address = shopMap[item.shop_id]?.address || null;
             });
-
           }
-
         });
 
-        // 5. collect deliverymen ids
+        // 7. Collect deliverymen IDs
         let deliveryIds = new Set();
 
-        results.forEach(order => {
+        results.forEach((order) => {
           if (order.deliverymenId) {
             deliveryIds.add(order.deliverymenId);
           }
@@ -518,32 +556,28 @@ function getOrdersByUserId(req, res, userId) {
 
         deliveryIds = Array.from(deliveryIds);
 
-        // no deliverymen assigned
+        // 8. No deliverymen assigned
         if (deliveryIds.length === 0) {
-
-          results.forEach(order => {
-
+          results.forEach((order) => {
             if (order.orders) {
-
-              order.orders.forEach(item => {
+              order.orders.forEach((item) => {
                 item.deliveryman_name = null;
                 item.deliveryman_phone = null;
               });
-
             }
-
           });
 
           res.writeHead(200, { "Content-Type": "application/json" });
 
-          return res.end(JSON.stringify({
-            success: true,
-            data: results
-          }));
-
+          return res.end(
+            JSON.stringify({
+              success: true,
+              data: results,
+            }),
+          );
         }
 
-        // 6. get deliverymen
+        // 9. Get deliverymen
         const deliveryQuery = `
           SELECT id, name, phone
           FROM deliverymen
@@ -551,67 +585,61 @@ function getOrdersByUserId(req, res, userId) {
         `;
 
         db.query(deliveryQuery, [deliveryIds], (err3, deliverymen) => {
-
           if (err3) {
             res.writeHead(500, { "Content-Type": "application/json" });
 
-            return res.end(JSON.stringify({
-              success: false,
-              message: err3.sqlMessage || "Deliveryman query error"
-            }));
+            return res.end(
+              JSON.stringify({
+                success: false,
+                message: err3.sqlMessage || "Deliveryman query error",
+              }),
+            );
           }
 
-          // 7. deliveryman map
+          // 10. Deliveryman map
           const deliveryMap = {};
 
-          deliverymen.forEach(dm => {
+          deliverymen.forEach((dm) => {
             deliveryMap[dm.id] = {
               name: dm.name,
-              phone: dm.phone
+              phone: dm.phone,
             };
           });
 
-          // 8. inject deliveryman
-          results.forEach(order => {
-
+          // 11. Inject deliveryman data
+          results.forEach((order) => {
             const delivery = deliveryMap[order.deliverymenId];
 
             if (order.orders) {
-
-              order.orders.forEach(item => {
+              order.orders.forEach((item) => {
                 item.deliveryman_name = delivery?.name || null;
                 item.deliveryman_phone = delivery?.phone || null;
               });
-
             }
-
           });
 
-          // 9. response
+          // 12. Response
           res.writeHead(200, { "Content-Type": "application/json" });
 
-          res.end(JSON.stringify({
-            success: true,
-            data: results
-          }));
-
+          res.end(
+            JSON.stringify({
+              success: true,
+              data: results,
+            }),
+          );
         });
-
       });
-
     } catch (e) {
-
       res.writeHead(500, { "Content-Type": "application/json" });
 
-      res.end(JSON.stringify({
-        success: false,
-        message: e.message
-      }));
-
+      res.end(
+        JSON.stringify({
+          success: false,
+          message: e.message,
+        }),
+      );
     }
-
   });
-
 }
 
 function getOrderByOrderId(req, res, id) {
