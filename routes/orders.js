@@ -1676,10 +1676,97 @@ async function getReport(req, res) {
 
 async function getReportByShop(req, res, id) {
   try {
-    const [orders] = await db.promise().query(
-        `
-          SELECT DISTINCT
-        o.*
+    // ==========================================
+    // 1. INPUT
+    // ==========================================
+
+    const date = req.body?.date || req.query?.date;
+
+    const startInput = req.body?.start ?? req.query?.start ?? 0;
+
+    const PAGE_SIZE = 10;
+
+    const start = Number(startInput);
+
+    // Validate date
+    if (
+      !date ||
+      !/^\d{4}-\d{2}-\d{2}$/.test(date) ||
+      Number.isNaN(new Date(`${date}T00:00:00.000Z`).getTime()) ||
+      new Date(`${date}T00:00:00.000Z`).toISOString().slice(0, 10) !== date
+    ) {
+      res.writeHead(400, { "Content-Type": "application/json" });
+
+      return res.end(
+        JSON.stringify({
+          success: false,
+          message: "Valid date is required (YYYY-MM-DD)",
+        }),
+      );
+    }
+
+    // Validate start
+    if (!Number.isInteger(start) || start < 0) {
+      res.writeHead(400, { "Content-Type": "application/json" });
+
+      return res.end(
+        JSON.stringify({
+          success: false,
+          message: "start must be a positive integer or 0",
+        }),
+      );
+    }
+
+    // ==========================================
+    // 2. GET PAGINATED ORDERS
+    // ==========================================
+
+    const orderQuery = `
+      SELECT DISTINCT o.*
+      FROM orders o,
+      JSON_TABLE(
+        o.orders,
+        '$[*]' COLUMNS (
+          shop_id VARCHAR(50) PATH '$.shop_id'
+        )
+      ) jt
+      WHERE 
+        jt.shop_id = ?
+        AND o.orders_done = 1
+        AND DATE(o.created_at) = ?
+      ORDER BY o.id DESC
+      LIMIT ? OFFSET ?
+    `;
+
+    const [allOrders] = await db
+      .promise()
+      .query(orderQuery, [id, date, PAGE_SIZE + 1, start]);
+
+    // ==========================================
+    // 3. CHECK HAS MORE
+    // ==========================================
+
+    const hasMore = allOrders.length > PAGE_SIZE;
+
+    const orders = allOrders.slice(0, PAGE_SIZE);
+
+    const nextStart = hasMore ? start + PAGE_SIZE : null;
+
+    // ==========================================
+    // 4. GET TOTAL REPORT SUMMARY
+    //    (Entire selected date, not current page)
+    // ==========================================
+
+    const summaryQuery = `
+      SELECT
+        COUNT(*) AS total,
+        COALESCE(SUM(report_orders.grand_total), 0) AS total_amount,
+        COALESCE(SUM(report_orders.delivery_fees), 0) AS total_delivery_fees
+      FROM (
+        SELECT DISTINCT
+          o.id,
+          o.grand_total,
+          o.delivery_fees
         FROM orders o,
         JSON_TABLE(
           o.orders,
@@ -1687,26 +1774,44 @@ async function getReportByShop(req, res, id) {
             shop_id VARCHAR(50) PATH '$.shop_id'
           )
         ) jt
-        WHERE jt.shop_id = ? AND o.orders_done = 1 ORDER BY o.id DESC
-      `, [id]
-    )
+        WHERE
+          jt.shop_id = ?
+          AND o.orders_done = 1
+          AND DATE(o.created_at) = ?
+      ) AS report_orders
+    `;
+
+    const [summaryResult] = await db.promise().query(summaryQuery, [id, date]);
+
+    const summary = summaryResult[0];
+
+    // ==========================================
+    // 5. GET DELIVERYMEN
+    // ==========================================
 
     const [deliverymen] = await db.promise().query(`
-      SELECT 
-            d.id, 
-            d.name, 
-            d.phone, 
-            d.status,
-            d.finished_orders,
-            CASE 
-                WHEN d.work_type IS NULL THEN NULL
-                ELSE s.shop_name
-            END AS work_type
-        FROM deliverymen d
-        LEFT JOIN shops s ON d.work_type = s.id
+      SELECT
+        d.id,
+        d.name,
+        d.phone,
+        d.status,
+        d.finished_orders,
+        CASE
+          WHEN d.work_type IS NULL THEN NULL
+          ELSE s.shop_name
+        END AS work_type
+      FROM deliverymen d
+      LEFT JOIN shops s ON d.work_type = s.id
     `);
 
-    const clean = (v) => String(v || "").trim().toUpperCase();
+    // ==========================================
+    // 6. BUILD DELIVERYMAN MAP
+    // ==========================================
+
+    const clean = (v) =>
+      String(v || "")
+        .trim()
+        .toUpperCase();
 
     const deliveryMap = {};
 
@@ -1725,47 +1830,71 @@ async function getReportByShop(req, res, id) {
         }
       }
 
+      if (!Array.isArray(finishedOrders)) {
+        finishedOrders = [];
+      }
+
       for (let oid of finishedOrders) {
         deliveryMap[clean(oid)] = dm;
       }
     }
 
-        const report = [];
+    // ==========================================
+    // 7. BUILD REPORT
+    // ==========================================
 
-      for (let order of orders) {
-        const deliverymanInfo = deliveryMap[clean(order.id)] || null;
+    const report = [];
 
-        report.push({
-          order: order,
-          deliveryman: deliverymanInfo
-        });
-      }
+    for (let order of orders) {
+      const deliverymanInfo = deliveryMap[clean(order.id)] || null;
 
-      let total_amount = 0;
-      let total_delivery_fees = 0;
+      report.push({
+        order: order,
+        deliveryman: deliverymanInfo,
+      });
+    }
 
-      for (let order of orders) {
-        total_amount += Number(order.grand_total || 0);
-        total_delivery_fees += Number(order.delivery_fees || 0);
-      }
+    // ==========================================
+    // 8. RESPONSE
+    // ==========================================
 
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({
+    res.writeHead(200, {
+      "Content-Type": "application/json",
+    });
+
+    res.end(
+      JSON.stringify({
         success: true,
-        total: report.length,
-        total_amount,
-        total_delivery_fees,
-        data: report
-      }));
 
+        date: date,
+
+        total: Number(summary.total || 0),
+
+        total_amount: Number(summary.total_amount || 0),
+
+        total_delivery_fees: Number(summary.total_delivery_fees || 0),
+
+        pagination: {
+          start: start,
+          limit: PAGE_SIZE,
+          nextStart: nextStart,
+          hasMore: hasMore,
+        },
+
+        data: report,
+      }),
+    );
   } catch (err) {
+    res.writeHead(500, {
+      "Content-Type": "application/json",
+    });
 
-    res.writeHead(500, { "Content-Type": "application/json" });
-    res.end(JSON.stringify({
-      success: false,
-      error: err.message
-    }));
-
+    res.end(
+      JSON.stringify({
+        success: false,
+        error: err.message,
+      }),
+    );
   }
 }
 
