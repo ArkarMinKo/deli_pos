@@ -831,7 +831,7 @@ const server = http.createServer(async (req, res) => {
         return;
     }
 
-    else if(pathName.startsWith("/report-shops/") && method === "GET") {
+    else if(pathName.startsWith("/report-shops/") && method === "POST") {
         const id = pathName.split("/")[2];
         if (!(await auth.auth(req, res))) return;
         order.getReportByShop(req, res, id)
