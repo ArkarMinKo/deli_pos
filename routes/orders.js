@@ -1680,22 +1680,66 @@ async function getReportByShop(req, res, id) {
     // 1. INPUT
     // ==========================================
 
-    const date = req.body?.date || req.query?.date;
+    let body = req.body;
 
-    const startInput = req.body?.start ?? req.query?.start ?? 0;
+    // Handle Buffer
+    if (Buffer.isBuffer(body)) {
+      body = body.toString("utf8");
+    }
+
+    // Handle JSON string
+    if (typeof body === "string") {
+      try {
+        body = JSON.parse(body);
+      } catch {
+        body = {};
+      }
+    }
+
+    // Native Node.js HTTP: Read request stream
+    if (body === undefined && !req.readableEnded) {
+      let rawBody = "";
+
+      for await (const chunk of req) {
+        rawBody += chunk.toString("utf8");
+      }
+
+      if (rawBody.trim()) {
+        try {
+          body = JSON.parse(rawBody);
+        } catch {
+          body = {};
+        }
+      } else {
+        body = {};
+      }
+    }
+
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      body = {};
+    }
+
+    const date = body.date || req.query?.date;
+
+    const startInput = body.start ?? req.query?.start ?? 0;
 
     const PAGE_SIZE = 10;
 
     const start = Number(startInput);
 
-    // Validate date
+    // ==========================================
+    // 2. VALIDATE DATE
+    // ==========================================
+
     if (
-      !date ||
+      typeof date !== "string" ||
       !/^\d{4}-\d{2}-\d{2}$/.test(date) ||
       Number.isNaN(new Date(`${date}T00:00:00.000Z`).getTime()) ||
       new Date(`${date}T00:00:00.000Z`).toISOString().slice(0, 10) !== date
     ) {
-      res.writeHead(400, { "Content-Type": "application/json" });
+      res.writeHead(400, {
+        "Content-Type": "application/json",
+      });
 
       return res.end(
         JSON.stringify({
@@ -1705,9 +1749,14 @@ async function getReportByShop(req, res, id) {
       );
     }
 
-    // Validate start
+    // ==========================================
+    // 3. VALIDATE START
+    // ==========================================
+
     if (!Number.isInteger(start) || start < 0) {
-      res.writeHead(400, { "Content-Type": "application/json" });
+      res.writeHead(400, {
+        "Content-Type": "application/json",
+      });
 
       return res.end(
         JSON.stringify({
@@ -1718,7 +1767,7 @@ async function getReportByShop(req, res, id) {
     }
 
     // ==========================================
-    // 2. GET PAGINATED ORDERS
+    // 4. GET PAGINATED ORDERS
     // ==========================================
 
     const orderQuery = `
@@ -1730,7 +1779,7 @@ async function getReportByShop(req, res, id) {
           shop_id VARCHAR(50) PATH '$.shop_id'
         )
       ) jt
-      WHERE 
+      WHERE
         jt.shop_id = ?
         AND o.orders_done = 1
         AND DATE(o.created_at) = ?
@@ -1743,7 +1792,7 @@ async function getReportByShop(req, res, id) {
       .query(orderQuery, [id, date, PAGE_SIZE + 1, start]);
 
     // ==========================================
-    // 3. CHECK HAS MORE
+    // 5. CHECK HAS MORE
     // ==========================================
 
     const hasMore = allOrders.length > PAGE_SIZE;
@@ -1753,8 +1802,7 @@ async function getReportByShop(req, res, id) {
     const nextStart = hasMore ? start + PAGE_SIZE : null;
 
     // ==========================================
-    // 4. GET TOTAL REPORT SUMMARY
-    //    (Entire selected date, not current page)
+    // 6. GET TOTAL REPORT SUMMARY
     // ==========================================
 
     const summaryQuery = `
@@ -1786,7 +1834,7 @@ async function getReportByShop(req, res, id) {
     const summary = summaryResult[0];
 
     // ==========================================
-    // 5. GET DELIVERYMEN
+    // 7. GET DELIVERYMEN
     // ==========================================
 
     const [deliverymen] = await db.promise().query(`
@@ -1805,7 +1853,7 @@ async function getReportByShop(req, res, id) {
     `);
 
     // ==========================================
-    // 6. BUILD DELIVERYMAN MAP
+    // 8. BUILD DELIVERYMAN MAP
     // ==========================================
 
     const clean = (v) =>
@@ -1815,7 +1863,7 @@ async function getReportByShop(req, res, id) {
 
     const deliveryMap = {};
 
-    for (let dm of deliverymen) {
+    for (const dm of deliverymen) {
       if (!dm.finished_orders) continue;
 
       let finishedOrders = [];
@@ -1834,18 +1882,18 @@ async function getReportByShop(req, res, id) {
         finishedOrders = [];
       }
 
-      for (let oid of finishedOrders) {
+      for (const oid of finishedOrders) {
         deliveryMap[clean(oid)] = dm;
       }
     }
 
     // ==========================================
-    // 7. BUILD REPORT
+    // 9. BUILD REPORT
     // ==========================================
 
     const report = [];
 
-    for (let order of orders) {
+    for (const order of orders) {
       const deliverymanInfo = deliveryMap[clean(order.id)] || null;
 
       report.push({
@@ -1855,14 +1903,14 @@ async function getReportByShop(req, res, id) {
     }
 
     // ==========================================
-    // 8. RESPONSE
+    // 10. RESPONSE
     // ==========================================
 
     res.writeHead(200, {
       "Content-Type": "application/json",
     });
 
-    res.end(
+    return res.end(
       JSON.stringify({
         success: true,
 
@@ -1885,11 +1933,15 @@ async function getReportByShop(req, res, id) {
       }),
     );
   } catch (err) {
-    res.writeHead(500, {
-      "Content-Type": "application/json",
-    });
+    console.error("getReportByShop Error:", err);
 
-    res.end(
+    if (!res.headersSent) {
+      res.writeHead(500, {
+        "Content-Type": "application/json",
+      });
+    }
+
+    return res.end(
       JSON.stringify({
         success: false,
         error: err.message,
