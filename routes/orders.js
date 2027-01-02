@@ -1153,7 +1153,7 @@ function getAllOrders(req, res, id) {
     const query = `
       SELECT 
         o.*,
-        MAX(s.location) AS shopLocation
+        MAX(s.location) AS location
       FROM orders o
       JOIN users u 
         ON o.userId = u.id
